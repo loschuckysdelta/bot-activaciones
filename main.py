@@ -3,7 +3,7 @@ import logging
 
 # Coloca aquí un token recién generado en @BotFather.
 # Importante: el token del ZIP original quedó expuesto; revócalo.
-TOKEN = "9147624464:AAFCLBMMH0ZK0qA_Q9LWcc2hfW4A3Oe6S_Q"
+TOKEN = "8792179780:AAGVXCW6B9F4CmU-NIVDxwMCN6rhw8GvGiw"
 
 logging.basicConfig(
     level=logging.INFO,
