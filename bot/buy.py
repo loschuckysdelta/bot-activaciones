@@ -1,169 +1,199 @@
+import io
 import threading
+import urllib.request
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, InputMediaPhoto
+
 
 def registrar_buy(bot):
 
-    # URLs de las imágenes
-    IMG_INICIAL = "https://i.postimg.cc/kgfSZ9x4/image.png"
-    IMG_ACTIVACIONES = "https://i.postimg.cc/zBjFynjv/image.png"
-    IMG_VOUCHERS = "https://i.postimg.cc/pr4jTd1T/image.png"
+    # URLs de las imágenes del carrusel (1/3, 2/3, 3/3)
+    IMG_SLIDE_1 = "https://i.postimg.cc/XJvyJMSk/image.png"   # Yape App (1/3)
+    IMG_SLIDE_2 = "https://i.postimg.cc/zBDGjTxv/image.png"   # Plan Vouchers (2/3)
+    IMG_SLIDE_3 = "https://i.postimg.cc/XNmsyWNX/image.png"   # Compra de Créditos (3/3)
 
-    # Textos
-    TEXTO_INICIAL = (
-        "💳 <b>TARIFARIO Y PLANES DISPONIBLES</b>\n"
-        "•···························•····························•\n\n"
-        "🎯 Selecciona una de las opciones del menú:\n\n"
-        "•···························•····························•"
-    )
+    # URLs de compra
+    URL_COMPRAR_APP = "https://t.me/tuchuckynet_x?text=Hola%2C%20quiero%20comprar%20la%20Aplicaci%C3%B3n%20Yape%20App"
+    URL_COMPRAR_VOUCHERS = "https://t.me/tuchuckynet_x?text=Hola%2C%20quiero%20adquirir%20el%20Plan%20de%20Vouchers%20(30%20d%C3%ADas%20por%20S%2F%205)"
+    URL_COMPRAR_CREDITOS = "https://t.me/tuchuckynet_x?text=Hola%2C%20quiero%20comprar%20cr%C3%A9ditos%20(m%C3%ADnimo%2050%20cr%C3%A9ditos%20-%20S%2F%2050)"
 
-    TEXTO_ACTIVACIONES = (
-        "🔪 <b>LOS CHUCKYS — COMPRA DE CRÉDITOS</b>\n"
-        "•···························•····························•\n\n"
-        "🪙 <b>50 CRÉDITOS</b> — S/ 50\n"
-        "🪙 <b>100 CRÉDITOS</b> — S/ 95 (🔥 5% de ahorro)\n"
-        "🪙 <b>200 CRÉDITOS</b> — S/ 180 (🔥 10% de ahorro)\n"
-        "🪙 <b>500 CRÉDITOS</b> — S/ 400 (🔥 20% de ahorro)\n\n"
-        "✅ Compra segura | ⚡ Entrega inmediata\n\n"
-        "•···························•····························•\n\n"
-        "🛒 <b>Selecciona el paquete que deseas comprar 👇</b>"
-    )
+    SLIDES = [
+        {
+            "key": "slide_1",
+            "url": IMG_SLIDE_1,
+            "buy_text": "🚀 Comprar Aplicación",
+            "buy_url": URL_COMPRAR_APP,
+            "caption": (
+                "🚀 <b>Yape App · 1/3</b>\n\n"
+                "Aplicación para Android y iPhone. Realiza Yapeos, transferencias, "
+                "recargas y mucho más. Es de pago único y acceso permanente.\n\n"
+                "➢ Descarga Android → /apk\n"
+                "➢ Descarga iPhone → /iphone"
+            ),
+        },
+        {
+            "key": "slide_2",
+            "url": IMG_SLIDE_2,
+            "buy_text": "⭐ Adquirir plan vouchers",
+            "buy_url": URL_COMPRAR_VOUCHERS,
+            "caption": (
+                "⭐ <b>Plan Vouchers · 2/3</b>\n\n"
+                "Genera todos los vouchers que necesites, cuando quieras. Más de "
+                "15 formatos disponibles.\n\n"
+                "➢ Uso ilimitado.\n"
+                "➢ Operativo 24/7.\n"
+                "➢ Formatos disponibles → /ejemplos\n\n"
+                "<i>Plan activo: 30 días — S/ 5</i>"
+            ),
+        },
+        {
+            "key": "slide_3",
+            "url": IMG_SLIDE_3,
+            "buy_text": "💰 Comprar créditos",
+            "buy_url": URL_COMPRAR_CREDITOS,
+            "caption": (
+                "💰 <b>Compra de Créditos · 3/3</b>\n\n"
+                "Bot exclusivo para clientes que tienen su cuenta de Yape Fake en "
+                "aplicativo. Te permite activar a mitad de precio para que puedas "
+                "ganar el 50% 💸.\n\n"
+                "➢ Costo por activación 25 créditos.\n"
+                "➢ Recarga mínima 50 créditos.\n"
+                "➢ Tutorial de uso → /tutorial"
+            ),
+        },
+    ]
 
-    TEXTO_VOUCHERS = (
-        "⚡ <b>PLANES DISPONIBLES - VOUCHERS</b> ⚡\n"
-        "•···························•····························•\n\n"
-        "🔥 <b>OFERTA ESPECIAL:</b>\n"
-        "🟢 <b>30 DÍAS — S/ 5</b> (¡Disponible!)\n\n"
-        "❌ <b>7 DÍAS — S/ 3</b> (AGOTADO)\n"
-        "❌ <b>15 DÍAS — S/ 10</b> (AGOTADO)\n\n"
-        "💜 <b>VOUCHERS DISPONIBLES:</b>\n"
-        "Yape • Plin • BIM • SIP • Agora • Prexpe • Panda • BCP • Interbank • BBVA • Banco Ripley • Banco Falabella • Caja Arequipa • Scotiabank\n\n"
-        "•···························•····························•\n\n"
-        "🛒 <b>Haz clic en el botón de abajo para comprar 👇</b>"
-    )
+    total_slides = len(SLIDES)
 
-    # Caché de archivos ya alojados en Telegram: evita subir imágenes en cada toque.
+    # Caché de file_id de Telegram para evitar re-subir imágenes
     cache_fotos = {}
     bloqueo_fotos = threading.Lock()
-    urls_fotos = {
-        "inicial": IMG_INICIAL,
-        "activaciones": IMG_ACTIVACIONES,
-        "vouchers": IMG_VOUCHERS,
-    }
 
-    def obtener_foto(nombre):
-        # La primera vez se usa la URL; después, el file_id de Telegram.
+    def descargar_imagen_bytes(url):
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/124.0.0.0 Safari/537.36"
+                )
+            },
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = resp.read()
+        bio = io.BytesIO(data)
+        bio.name = "slide.png"
+        return bio
+
+    def obtener_foto(indice):
+        slide = SLIDES[indice]
         with bloqueo_fotos:
-            return cache_fotos.get(nombre, urls_fotos[nombre])
+            file_id = cache_fotos.get(slide["key"])
+        if file_id:
+            return file_id
+        return descargar_imagen_bytes(slide["url"])
 
-    def guardar_foto(nombre, mensaje):
+    def guardar_foto(indice, mensaje):
         fotos = getattr(mensaje, "photo", None)
         if fotos:
+            slide = SLIDES[indice]
             with bloqueo_fotos:
-                cache_fotos[nombre] = fotos[-1].file_id
+                cache_fotos[slide["key"]] = fotos[-1].file_id
 
-    # --- BOTONERAS ---
-    def teclado_inicial():
-        markup = InlineKeyboardMarkup()
-        markup.add(InlineKeyboardButton(text="🚀 Bot de Activaciones (Créditos)", callback_data="buy_activaciones"))
-        markup.add(InlineKeyboardButton(text="⚡ Bot de Vouchers", callback_data="buy_vouchers"))
+    def construir_teclado(indice):
+        prev_idx = (indice - 1) % total_slides
+        next_idx = (indice + 1) % total_slides
+        slide = SLIDES[indice]
+
+        markup = InlineKeyboardMarkup(row_width=2)
+        markup.add(
+            InlineKeyboardButton(text="⬅️ Atrás", callback_data=f"buy_slide:{prev_idx}"),
+            InlineKeyboardButton(text="Siguiente ➡️", callback_data=f"buy_slide:{next_idx}"),
+        )
+        markup.add(
+            InlineKeyboardButton(text=slide["buy_text"], url=slide["buy_url"])
+        )
         return markup
 
-    def teclado_activaciones():
-        markup = InlineKeyboardMarkup()
-        markup.add(InlineKeyboardButton(
-            text="🪙 50 Créditos — S/ 50", 
-            url="https://t.me/tuchuckynet_x?text=Hola%2C%20quiero%20comprar%2050%20cr%C3%A9ditos%20por%20S%2F%2050"
-        ))
-        markup.add(InlineKeyboardButton(
-            text="🪙 100 Créditos — S/ 95 (5% dto)", 
-            url="https://t.me/tuchuckynet_x?text=Hola%2C%20quiero%20comprar%20100%20cr%C3%A9ditos%20por%20S%2F%2095"
-        ))
-        markup.add(InlineKeyboardButton(
-            text="🪙 200 Créditos — S/ 180 (10% dto)", 
-            url="https://t.me/tuchuckynet_x?text=Hola%2C%20quiero%20comprar%20200%20cr%C3%A9ditos%20por%20S%2F%20180"
-        ))
-        markup.add(InlineKeyboardButton(
-            text="🪙 500 Créditos — S/ 400 (20% dto)", 
-            url="https://t.me/tuchuckynet_x?text=Hola%2C%20quiero%20comprar%20500%20cr%C3%A9ditos%20por%20S%2F%20400"
-        ))
-        markup.add(InlineKeyboardButton(text="🏠 Menú Principal", callback_data="buy_inicio"))
-        return markup
-
-    def teclado_vouchers():
-        markup = InlineKeyboardMarkup()
-        # Botón directo para la oferta de 30 días por S/ 5
-        markup.add(InlineKeyboardButton(
-            text="🔥 Oferta 30 Días — S/ 5", 
-            url="https://t.me/tuchuckynet_x?text=Hola%2C%20quiero%20adquirir%20la%20oferta%20de%20Vouchers%20de%2030%20d%C3%ADas%20por%20S%2F%205"
-        ))
-        markup.add(InlineKeyboardButton(text="🏠 Menú Principal", callback_data="buy_inicio"))
-        return markup
-
-    # Comando inicial
     @bot.message_handler(commands=["buy", "comprar", "precios"])
-    def buy(message):
+    def cmd_buy(message):
+        indice = 0
+        slide = SLIDES[indice]
+        teclado = construir_teclado(indice)
         try:
             resultado = bot.send_photo(
                 message.chat.id,
-                photo=obtener_foto("inicial"),
-                caption=TEXTO_INICIAL,
+                photo=obtener_foto(indice),
+                caption=slide["caption"],
                 parse_mode="HTML",
-                reply_markup=teclado_inicial()
+                reply_markup=teclado,
             )
-            guardar_foto("inicial", resultado)
+            guardar_foto(indice, resultado)
         except Exception as error:
             print(f"[BUY] No se pudo enviar la foto: {error}")
             bot.send_message(
                 message.chat.id,
-                TEXTO_INICIAL,
+                slide["caption"],
                 parse_mode="HTML",
-                reply_markup=teclado_inicial()
+                reply_markup=teclado,
             )
 
-    # Manejador ultrarrápido
-    @bot.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith("buy_"))
-    def callback_buy_plans(call):
-        # El aviso de Telegram no espera a que termine la actualización de imagen.
+    @bot.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith("buy_slide:"))
+    def callback_buy_slide(call):
         bot.answer_callback_query(call.id)
+
+        try:
+            indice = int(call.data.split(":", 1)[1])
+        except (IndexError, ValueError):
+            return
+
+        if indice < 0 or indice >= total_slides:
+            return
+
+        slide = SLIDES[indice]
+        teclado = construir_teclado(indice)
         chat_id = call.message.chat.id
         message_id = call.message.message_id
-        opciones = {
-            "buy_inicio": ("inicial", TEXTO_INICIAL, teclado_inicial),
-            "buy_activaciones": ("activaciones", TEXTO_ACTIVACIONES, teclado_activaciones),
-            "buy_vouchers": ("vouchers", TEXTO_VOUCHERS, teclado_vouchers),
-        }
-        opcion = opciones.get(call.data)
-        if not opcion:
-            return
-        nombre, texto, teclado = opcion
         contenido = getattr(call.message, "content_type", "photo")
+
         try:
             if contenido == "text":
-                # Si /buy utilizó el respaldo de texto, los botones también funcionan.
                 bot.edit_message_text(
-                    texto, chat_id, message_id,
-                    parse_mode="HTML", reply_markup=teclado()
+                    slide["caption"],
+                    chat_id,
+                    message_id,
+                    parse_mode="HTML",
+                    reply_markup=teclado,
                 )
             else:
                 resultado = bot.edit_message_media(
                     chat_id=chat_id,
                     message_id=message_id,
                     media=InputMediaPhoto(
-                        obtener_foto(nombre), caption=texto, parse_mode="HTML"
+                        obtener_foto(indice),
+                        caption=slide["caption"],
+                        parse_mode="HTML",
                     ),
-                    reply_markup=teclado()
+                    reply_markup=teclado,
                 )
-                guardar_foto(nombre, resultado)
+                guardar_foto(indice, resultado)
         except Exception as error:
-            print(f"[BUY] No se pudo cambiar la foto: {error}")
-            # Respaldo: conservar todos los textos y botones incluso si la foto falla.
+            print(f"[BUY] No se pudo cambiar la diapositiva: {error}")
             try:
                 if contenido == "text":
-                    bot.send_message(chat_id, texto, parse_mode="HTML", reply_markup=teclado())
+                    bot.send_message(
+                        chat_id,
+                        slide["caption"],
+                        parse_mode="HTML",
+                        reply_markup=teclado,
+                    )
                 else:
                     bot.edit_message_caption(
-                        chat_id=chat_id, message_id=message_id,
-                        caption=texto, parse_mode="HTML", reply_markup=teclado()
+                        chat_id=chat_id,
+                        message_id=message_id,
+                        caption=slide["caption"],
+                        parse_mode="HTML",
+                        reply_markup=teclado,
                     )
             except Exception as error_respaldo:
-                print(f"[BUY] Tampoco se pudo actualizar el respaldo: {error_respaldo}")
+                print(f"[BUY] Error en respaldo: {error_respaldo}")

@@ -20,23 +20,26 @@ X_TOKEN = "4d5a7b9c1e2f3a4b5c6d7e8f9a0b1c2d"
 
 ADMIN_IDS = [8635600472]
 LINK_ADMIN = "https://t.me/tuchuckynet_x"
-LINK_DESCARGA = "https://ypfkplus.com/"
+LINK_DESCARGA = "https://ypfk-plus.vercel.app/"
 URL_IMAGEN_PROMO = "https://i.postimg.cc/15tzKhC1/image.png"
 
 # ========================================================
-# 2. ARCHIVOS Y CACHÉ
+# 2. ARCHIVOS, CARPETA DE VOUCHERS Y CACHÉ
 # ========================================================
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ARCHIVO_GRUPOS = os.path.join(BASE_DIR, "grupos_autorizados.json")
 ARCHIVO_USOS_DIARIOS = os.path.join(BASE_DIR, "usos_diarios.json")
+CARPETA_VOUCHERS_EJEMPLOS = os.path.join(BASE_DIR, "vouchers_ejemplos")
 
 BLOQUEO_USOS = threading.RLock()
+BLOQUEO_VOUCHERS = threading.RLock()
 COOLDOWN_GRUPOS = {}
 COOLDOWN_PRIVADO = {}
 USOS_USUARIOS_DIARIOS = {}
 RESET_DB_CONFIRMACIONES = {}
 EJEMPLOS_CACHE = {}
+AUTOGENERACION_INICIADA = False
 
 # ========================================================
 # 3. SERVICIOS Y CLASIFICACIÓN
@@ -189,18 +192,17 @@ def evaluar_permiso(chat_id, user_id, comando):
     except Exception:
         hoy_dt = datetime.now()
 
-    # --- 1. VALIDACIÓN SI ES UN GRUPO ---
     if chat_id < 0:
         if chat_id in GRUPOS_AUTORIZADOS:
             grupo_info = GRUPOS_AUTORIZADOS[chat_id]
-            
+
             fecha_exp_str = grupo_info.get("fecha_expiracion")
             if fecha_exp_str:
                 try:
                     fecha_exp = datetime.strptime(fecha_exp_str, "%Y-%m-%d").replace(tzinfo=ZoneInfo("America/Lima"))
                 except Exception:
                     fecha_exp = datetime.strptime(fecha_exp_str, "%Y-%m-%d")
-                    
+
                 if hoy_dt > fecha_exp:
                     return False, (
                         "⚠️ <b>¡La licencia de este Grupo Puente ha expirado!</b>\n\n"
@@ -218,13 +220,12 @@ def evaluar_permiso(chat_id, user_id, comando):
                 return False, f"⏳ Espera <b>{texto_antispam(espera)}</b> antes de volver a usar un comando.", "antispam"
 
             cooldown[user_id] = ahora
-            
+
             return True, (
                 "👥 <b>Grupo Puente Autorizado (VIP)</b>\n"
                 "♾️ Todos los comandos desbloqueados (Ilimitado)"
             ), "ok"
 
-    # --- 2. VALIDACIÓN ESTÁNDAR (Para Privados y Grupos No Puentes) ---
     anti_spam = 5
     transcurrido = ahora - COOLDOWN_PRIVADO.get(user_id, 0)
     if transcurrido < anti_spam:
@@ -291,8 +292,22 @@ def evaluar_permiso(chat_id, user_id, comando):
 
 
 # ========================================================
-# 6. SOLICITAR VOUCHER A LA API Y PROMOCIÓN
+# 6. CARPETA LOCAL DE VOUCHERS Y GENERACIÓN AUTOMÁTICA
 # ========================================================
+
+def _buscar_archivo_guardado(comando):
+    os.makedirs(CARPETA_VOUCHERS_EJEMPLOS, exist_ok=True)
+    for ext in ("jpg", "jpeg", "png", "webp"):
+        ruta = os.path.join(CARPETA_VOUCHERS_EJEMPLOS, f"{comando}.{ext}")
+        if os.path.isfile(ruta) and os.path.getsize(ruta) > 0:
+            return ruta
+    return None
+
+
+def _ruta_guardado_por_defecto(comando):
+    os.makedirs(CARPETA_VOUCHERS_EJEMPLOS, exist_ok=True)
+    return os.path.join(CARPETA_VOUCHERS_EJEMPLOS, f"{comando}.jpg")
+
 
 def solicitar_voucher_api(endpoint, payload):
     url = f"{URL_VOUCHERS}{endpoint}"
@@ -316,6 +331,87 @@ def solicitar_voucher_api(endpoint, payload):
             return None, f"Error HTTP {response.status_code}: {response.text}"
     except Exception as e:
         return None, f"Error de conexión: {str(e)}"
+
+
+def obtener_voucher_ejemplo(comando, user_id=0):
+    with BLOQUEO_VOUCHERS:
+        if comando in EJEMPLOS_CACHE:
+            return EJEMPLOS_CACHE[comando], None, False
+
+        ruta_existente = _buscar_archivo_guardado(comando)
+        if ruta_existente:
+            try:
+                with open(ruta_existente, "rb") as f:
+                    imagen_bytes = f.read()
+                if imagen_bytes:
+                    nombre_archivo = os.path.basename(ruta_existente)
+                    EJEMPLOS_CACHE[comando] = (imagen_bytes, nombre_archivo)
+                    return EJEMPLOS_CACHE[comando], None, False
+            except OSError as exc:
+                print(f"⚠️ Error leyendo {ruta_existente}: {exc}")
+
+        payload = {
+            "id": str(user_id or (ADMIN_IDS[0] if ADMIN_IDS else 0)),
+            "monto": "150",
+            "nombre": "Luis",
+            "digitos": "987",
+            "mensaje": "Mensaje",
+            "destino": "Plin"
+        }
+
+        imagen, error = solicitar_voucher_api(f"/{comando}", payload)
+        if not imagen:
+            return None, error, False
+
+        ruta_destino = _ruta_guardado_por_defecto(comando)
+        nombre_archivo = os.path.basename(ruta_destino)
+        try:
+            temporal = ruta_destino + ".tmp"
+            with open(temporal, "wb") as f:
+                f.write(imagen)
+            os.replace(temporal, ruta_destino)
+        except OSError as exc:
+            print(f"⚠️ No se pudo guardar {ruta_destino}: {exc}")
+
+        EJEMPLOS_CACHE[comando] = (imagen, nombre_archivo)
+        return EJEMPLOS_CACHE[comando], None, True
+
+
+def autogenerar_todos_los_vouchers_al_iniciar():
+    global AUTOGENERACION_INICIADA
+    with BLOQUEO_VOUCHERS:
+        if AUTOGENERACION_INICIADA:
+            return
+        AUTOGENERACION_INICIADA = True
+
+    def _worker():
+        os.makedirs(CARPETA_VOUCHERS_EJEMPLOS, exist_ok=True)
+        total = len(NOMBRES_SERVICIOS)
+        creados = 0
+        existentes = 0
+
+        for comando, nombre in NOMBRES_SERVICIOS.items():
+            dato, error, fue_generado = obtener_voucher_ejemplo(
+                comando=comando,
+                user_id=(ADMIN_IDS[0] if ADMIN_IDS else 0)
+            )
+            if dato:
+                if fue_generado:
+                    creados += 1
+                    print(f"✅ [Auto-Voucher] Guardado {dato[1]} ({nombre})")
+                    time.sleep(0.5)
+                else:
+                    existentes += 1
+            else:
+                print(f"⚠️ [Auto-Voucher] Error en {nombre} ({comando}): {error}")
+                time.sleep(0.5)
+
+        print(
+            f"📁 [Auto-Voucher] Completado ({total} servicios): "
+            f"{creados} nuevos guardados, {existentes} ya existían en {CARPETA_VOUCHERS_EJEMPLOS}"
+        )
+
+    threading.Thread(target=_worker, name="autogenerar-vouchers", daemon=True).start()
 
 
 def enviar_limite_alcanzado(bot, message, texto):
@@ -354,6 +450,7 @@ def enviar_limite_alcanzado(bot, message, texto):
 # ========================================================
 
 def registrar_beta(bot):
+    autogenerar_todos_los_vouchers_al_iniciar()
 
     def _lista_ejemplos():
         return list(NOMBRES_SERVICIOS.items())
@@ -366,14 +463,14 @@ def registrar_beta(bot):
         return (
             f"🚀 <b>Voucher {nombre} ({indice + 1}/{total})</b>\n\n"
             f"🕹️ <b>Comando:</b>\n"
-            f"<code>/{comando} monto|titular|3 dígitos o 9 dígitos|mensaje|destino</code>\n\n"
+            f"<code>/{comando} monto|titular|3 dígitos|mensaje|destino</code>\n\n"
             f"✅ <b>Ejemplo de uso:</b>\n\n"
             f"<pre>"
-            f"/{comando} 150|Pedro Castillo\n"
-            f"/{comando} 150|Pedro Castillo|999\n"
-            f"/{comando} 150|Pedro Castillo|999999999\n"
-            f"/{comando} 150|Pedro Castillo|999|Pago realizado\n"
-            f"/{comando} 150|Pedro Castillo|999|Pago realizado|Plin"
+            f"/{comando} 150|Luis\n"
+            f"/{comando} 150|Luis|987\n"
+            f"/{comando} 150|Luis|987|Mensaje\n"
+            f"/{comando} 150|Luis|987||Yape\n"
+            f"/{comando} 150|Luis|987|Mensaje|Plin"
             f"</pre>"
         )
 
@@ -392,27 +489,10 @@ def registrar_beta(bot):
         markup.row(types.InlineKeyboardButton("❌ Cerrar", callback_data="ejemplo_cerrar"))
         return markup
 
-    def _generar_imagen_ejemplo(comando, user_id):
-        if comando in EJEMPLOS_CACHE:
-            return EJEMPLOS_CACHE[comando], None
-
-        payload = {
-            "id": str(user_id),
-            "monto": "150",
-            "nombre": "Pedro Castillo",
-            "digitos": "999",
-            "mensaje": "Pago realizado",
-            "destino": "Plin"
-        }
-
-        imagen, error = solicitar_voucher_api(f"/{comando}", payload)
-        if imagen:
-            EJEMPLOS_CACHE[comando] = imagen
-        return imagen, error
-
-    def _archivo_imagen_ejemplo(imagen_bytes, comando):
+    def _preparar_documento(dato_voucher):
+        imagen_bytes, nombre_archivo = dato_voucher
         archivo = io.BytesIO(imagen_bytes)
-        archivo.name = f"{comando}_ejemplo.png"
+        archivo.name = nombre_archivo
         archivo.seek(0)
         return archivo
 
@@ -425,22 +505,16 @@ def registrar_beta(bot):
 
         indice = 0
         comando, nombre = servicios[indice]
-        msg_espera = bot.reply_to(message, f"⏳ <i>Generando ejemplo de <b>{nombre}</b>...</i>", parse_mode="HTML")
+        dato, error, _ = obtener_voucher_ejemplo(comando, message.from_user.id)
 
-        imagen, error = _generar_imagen_ejemplo(comando, message.from_user.id)
-        try:
-            bot.delete_message(message.chat.id, msg_espera.message_id)
-        except Exception:
-            pass
-
-        if not imagen:
-            bot.reply_to(message, f"❌ <b>No se pudo generar el ejemplo de {nombre}.</b>\n\n<code>{error}</code>", parse_mode="HTML")
+        if not dato:
+            bot.reply_to(message, f"❌ <b>No se pudo cargar el ejemplo de {nombre}.</b>\n\n<code>{error}</code>", parse_mode="HTML")
             return
 
-        foto = _archivo_imagen_ejemplo(imagen, comando)
-        bot.send_photo(
+        doc = _preparar_documento(dato)
+        bot.send_document(
             chat_id=message.chat.id,
-            photo=foto,
+            document=doc,
             caption=_texto_ejemplo(indice),
             reply_markup=_botones_ejemplo(indice),
             parse_mode="HTML",
@@ -478,17 +552,17 @@ def registrar_beta(bot):
 
         comando, nombre = servicios[indice]
         try:
-            bot.answer_callback_query(call.id, f"Generando {nombre}...")
+            bot.answer_callback_query(call.id)
         except Exception:
             pass
 
-        imagen, error = _generar_imagen_ejemplo(comando, call.from_user.id)
-        if not imagen:
-            bot.send_message(call.message.chat.id, f"❌ <b>No se pudo generar el ejemplo de {nombre}.</b>\n\n<code>{error}</code>", parse_mode="HTML")
+        dato, error, _ = obtener_voucher_ejemplo(comando, call.from_user.id)
+        if not dato:
+            bot.send_message(call.message.chat.id, f"❌ <b>No se pudo cargar el ejemplo de {nombre}.</b>\n\n<code>{error}</code>", parse_mode="HTML")
             return
 
-        foto = _archivo_imagen_ejemplo(imagen, comando)
-        media = types.InputMediaPhoto(media=foto, caption=_texto_ejemplo(indice), parse_mode="HTML")
+        doc = _preparar_documento(dato)
+        media = types.InputMediaDocument(media=doc, caption=_texto_ejemplo(indice), parse_mode="HTML")
 
         try:
             bot.edit_message_media(
@@ -503,10 +577,10 @@ def registrar_beta(bot):
                 bot.delete_message(call.message.chat.id, call.message.message_id)
             except Exception:
                 pass
-            foto.seek(0)
-            bot.send_photo(
+            doc.seek(0)
+            bot.send_document(
                 chat_id=call.message.chat.id,
-                photo=foto,
+                document=doc,
                 caption=_texto_ejemplo(indice),
                 reply_markup=_botones_ejemplo(indice),
                 parse_mode="HTML"
@@ -659,11 +733,11 @@ def registrar_beta(bot):
                 f"Uso:\n<code>/{comando} monto|titular|3 dígitos|mensaje|destino</code>\n\n"
                 "✅ <b>Ejemplo de uso:</b>\n\n"
                 f"<pre>"
-                f"/{comando} 150|Pedro Castillo\n"
-                f"/{comando} 150|Pedro Castillo|999\n"
-                f"/{comando} 150|Pedro Castillo|999999999\n"
-                f"/{comando} 150|Pedro Castillo|999|Pago realizado\n"
-                f"/{comando} 150|Pedro Castillo|999|Pago realizado|Plin"
+                f"/{comando} 150|Luis\n"
+                f"/{comando} 150|Luis|987\n"
+                f"/{comando} 150|Luis|987|Mensaje\n"
+                f"/{comando} 150|Luis|987||Yape\n"
+                f"/{comando} 150|Luis|987|Mensaje|Plin"
                 f"</pre>"
             )
             bot.reply_to(message, mensaje_ayuda, parse_mode="HTML")
