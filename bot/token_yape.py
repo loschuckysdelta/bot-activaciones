@@ -12,6 +12,8 @@ API_DESCONTAR = "https://activaciones.vercel.app/api/deduct_credits"
 
 API_KEY = "MELEYS"
 
+IMAGEN_MENU = "https://i.postimg.cc/3J2jGDLD/image.png"
+
 # Precio de cada token
 COSTOS_TOKEN = {
     7: 2,
@@ -24,6 +26,28 @@ SELECCION_TOKEN = {}
 
 # Evita dobles clics simultáneos por usuario
 GENERANDO_TOKEN = set()
+
+
+def editar_mensaje(bot, call, caption, reply_markup=None):
+    try:
+        if call.message.content_type == "photo":
+            bot.edit_message_caption(
+                caption=caption,
+                chat_id=call.message.chat.id,
+                message_id=call.message.message_id,
+                reply_markup=reply_markup,
+                parse_mode="HTML"
+            )
+        else:
+            bot.edit_message_text(
+                text=caption,
+                chat_id=call.message.chat.id,
+                message_id=call.message.message_id,
+                reply_markup=reply_markup,
+                parse_mode="HTML"
+            )
+    except Exception:
+        pass
 
 
 # =========================================================
@@ -136,9 +160,10 @@ def registrar_token_yape(bot):
 
         SELECCION_TOKEN[user_id] = 7
 
-        bot.send_message(
+        bot.send_photo(
             message.chat.id,
-            texto_menu(message, 7),
+            photo=IMAGEN_MENU,
+            caption=texto_menu(message, 7),
             reply_markup=teclado_token(user_id),
             parse_mode="HTML"
         )
@@ -159,16 +184,12 @@ def registrar_token_yape(bot):
 
         bot.answer_callback_query(call.id, f"✅ {dias} días seleccionados")
 
-        try:
-            bot.edit_message_text(
-                texto_menu(call, dias),
-                call.message.chat.id,
-                call.message.message_id,
-                reply_markup=teclado_token(user_id),
-                parse_mode="HTML"
-            )
-        except Exception:
-            pass
+        editar_mensaje(
+            bot,
+            call,
+            texto_menu(call, dias),
+            reply_markup=teclado_token(user_id)
+        )
 
     # =====================================================
     # 7 DÍAS
@@ -230,16 +251,12 @@ def registrar_token_yape(bot):
                 "⏳ Generando token..."
             )
 
-            try:
-                bot.edit_message_text(
-                    "⏳ <b>Procesando solicitud...</b>\n"
-                    f"Generando token de <b>{dias} días</b> y verificando créditos.",
-                    call.message.chat.id,
-                    call.message.message_id,
-                    parse_mode="HTML"
-                )
-            except Exception:
-                pass
+            editar_mensaje(
+                bot,
+                call,
+                "⏳ <b>Procesando solicitud...</b>\n"
+                f"Generando token de <b>{dias} días</b> y verificando créditos."
+            )
 
             # =================================================
             # PASO 1: GENERAR TOKEN
@@ -261,13 +278,12 @@ def registrar_token_yape(bot):
 
             except requests.exceptions.RequestException as error:
 
-                bot.edit_message_text(
+                editar_mensaje(
+                    bot,
+                    call,
                     "❌ <b>No se pudo conectar con la API de tokens.</b>\n\n"
                     f"<code>{html.escape(str(error))}</code>",
-                    call.message.chat.id,
-                    call.message.message_id,
-                    reply_markup=teclado_final(),
-                    parse_mode="HTML"
+                    reply_markup=teclado_final()
                 )
 
                 return
@@ -278,14 +294,13 @@ def registrar_token_yape(bot):
 
             if not respuesta_token.ok:
 
-                bot.edit_message_text(
+                editar_mensaje(
+                    bot,
+                    call,
                     "❌ <b>ERROR AL GENERAR TOKEN</b>\n\n"
                     f"📡 Código ➣ <code>{respuesta_token.status_code}</code>\n\n"
                     f"<code>{html.escape(respuesta_token.text[:1500])}</code>",
-                    call.message.chat.id,
-                    call.message.message_id,
-                    reply_markup=teclado_final(),
-                    parse_mode="HTML"
+                    reply_markup=teclado_final()
                 )
 
                 return
@@ -294,12 +309,11 @@ def registrar_token_yape(bot):
                 data = respuesta_token.json()
             except ValueError:
 
-                bot.edit_message_text(
+                editar_mensaje(
+                    bot,
+                    call,
                     "❌ <b>La API de tokens no devolvió JSON válido.</b>",
-                    call.message.chat.id,
-                    call.message.message_id,
-                    reply_markup=teclado_final(),
-                    parse_mode="HTML"
+                    reply_markup=teclado_final()
                 )
 
                 return
@@ -327,13 +341,12 @@ def registrar_token_yape(bot):
 
             if not token:
 
-                bot.edit_message_text(
+                editar_mensaje(
+                    bot,
+                    call,
                     "❌ <b>La API respondió pero no encontré el token.</b>\n\n"
                     f"<code>{html.escape(str(data)[:1500])}</code>",
-                    call.message.chat.id,
-                    call.message.message_id,
-                    reply_markup=teclado_final(),
-                    parse_mode="HTML"
+                    reply_markup=teclado_final()
                 )
 
                 return
@@ -355,15 +368,14 @@ def registrar_token_yape(bot):
 
             except requests.exceptions.RequestException as error:
 
-                bot.edit_message_text(
+                editar_mensaje(
+                    bot,
+                    call,
                     "⚠️ <b>EL TOKEN FUE GENERADO</b>\n\n"
                     "Pero ocurrió un error al conectar con "
                     "la API de créditos.\n\n"
                     f"<code>{html.escape(str(error))}</code>",
-                    call.message.chat.id,
-                    call.message.message_id,
-                    reply_markup=teclado_final(),
-                    parse_mode="HTML"
+                    reply_markup=teclado_final()
                 )
 
                 return
@@ -388,7 +400,9 @@ def registrar_token_yape(bot):
 
                     mensaje_error = respuesta_creditos.text
 
-                bot.edit_message_text(
+                editar_mensaje(
+                    bot,
+                    call,
                     "❌ <b>NO SE PUDIERON DESCONTAR LOS CRÉDITOS</b>\n"
                     "━━━━━━━━━━━━━━━━━━━━━━\n"
                     f"⏳ <b>Duración:</b> {dias} días\n"
@@ -396,10 +410,7 @@ def registrar_token_yape(bot):
                     "━━━━━━━━━━━━━━━━━━━━━━\n"
                     f"📝 <b>Detalle:</b> {html.escape(str(mensaje_error))}\n\n"
                     "💡 Para recargar créditos usa /buy",
-                    call.message.chat.id,
-                    call.message.message_id,
-                    reply_markup=teclado_final(),
-                    parse_mode="HTML"
+                    reply_markup=teclado_final()
                 )
 
                 return
@@ -427,12 +438,11 @@ def registrar_token_yape(bot):
                 "⚠️ <i>Un solo uso • Sin fecha de caducidad de canje.</i>"
             )
 
-            bot.edit_message_text(
+            editar_mensaje(
+                bot,
+                call,
                 texto_final,
-                call.message.chat.id,
-                call.message.message_id,
-                reply_markup=teclado_final(),
-                parse_mode="HTML"
+                reply_markup=teclado_final()
             )
         finally:
             GENERANDO_TOKEN.discard(user_id)
@@ -457,15 +467,25 @@ def registrar_token_yape(bot):
         bot.answer_callback_query(call.id)
 
         try:
-
-            bot.edit_message_text(
-                texto_menu(call, 7),
-                call.message.chat.id,
-                call.message.message_id,
-                reply_markup=teclado_token(user_id),
-                parse_mode="HTML"
-            )
-
+            if call.message.content_type == "photo":
+                bot.edit_message_media(
+                    media=types.InputMediaPhoto(
+                        media=IMAGEN_MENU,
+                        caption=texto_menu(call, 7),
+                        parse_mode="HTML"
+                    ),
+                    chat_id=call.message.chat.id,
+                    message_id=call.message.message_id,
+                    reply_markup=teclado_token(user_id)
+                )
+            else:
+                bot.edit_message_text(
+                    texto_menu(call, 7),
+                    call.message.chat.id,
+                    call.message.message_id,
+                    reply_markup=teclado_token(user_id),
+                    parse_mode="HTML"
+                )
         except Exception:
             pass
 
