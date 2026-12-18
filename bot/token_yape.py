@@ -67,7 +67,7 @@ def texto_menu(obj, dias):
     costo = COSTOS_TOKEN.get(dias, 0)
 
     return (
-        "🎟 <b>[#YapeXpress] • GENERADOR DE TOKENS</b>\n"
+        "🎟 <b>[#YapeXCenter_bot] • GENERADOR DE TOKENS</b>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         f"👤 <b>Usuario:</b> {html.escape(username)}\n"
         f"🆔 <b>ID:</b> <code>{usuario.id}</code>\n"
@@ -422,7 +422,7 @@ def registrar_token_yape(bot):
             token_seguro = html.escape(str(token))
 
             texto_final = (
-                "✨ <b>[#YapeXpress] • TOKEN GENERADO</b>\n"
+                "✨ <b>[#YapeXCenter_bot] • TOKEN GENERADO</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"⏳ <b>Duración:</b> {dias} días\n"
                 f"💳 <b>Créditos descontados:</b> {costo}\n"

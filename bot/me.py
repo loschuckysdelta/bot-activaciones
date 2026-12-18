@@ -53,7 +53,7 @@ def registrar_me(bot):
             # =========================
 
             texto = (
-                "[#YapeXpress] <b>PERFIL DE USUARIO</b>\n"
+                "[#YapeXCenter_bot] <b>PERFIL DE USUARIO</b>\n"
                 "────────────────────\n"
                 "➤ <b>INFORMACIÓN DE USUARIO</b>\n\n"
                 f"[ 👨‍💼 ] ID ➤ <code>{usuario.id}</code>\n"
