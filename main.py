@@ -1,4 +1,3 @@
-
 import logging
 
 # Coloca aquí un token recién generado en @BotFather.
@@ -26,6 +25,7 @@ def iniciar():
     from bot.register import registrar_register
     from bot.me import registrar_me
     from bot.activate import registrar_activate
+    from bot.historial import registrar_historial
     from bot.cmds import registrar_cmds
     from bot.buy import registrar_buy
     from bot.dar import registrar_dar
@@ -37,6 +37,7 @@ def iniciar():
     registrar_register(bot)
     registrar_me(bot)
     registrar_activate(bot)
+    registrar_historial(bot)
     registrar_cmds(bot)
     registrar_buy(bot)
     registrar_dar(bot)

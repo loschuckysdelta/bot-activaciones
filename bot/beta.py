@@ -325,12 +325,16 @@ def solicitar_voucher_api(endpoint, payload):
                 if "," in b64_string:
                     b64_string = b64_string.split(",")[1]
                 return base64.b64decode(b64_string), None
-            return None, "Respuesta inválida de la API de vouchers."
+
+            print(f"⚠️ Respuesta inválida en {endpoint}: {data}")
+            return None, "Verifica que los datos estén bien escritos e inténtalo de nuevo."
         else:
+            # Solo se imprime en consola; el usuario nunca ve el error crudo de la API
             print(f"⚠️ Error {response.status_code} en {endpoint}: {response.text}")
-            return None, f"Error HTTP {response.status_code}: {response.text}"
+            return None, "Verifica que los datos estén bien escritos e inténtalo de nuevo."
     except Exception as e:
-        return None, f"Error de conexión: {str(e)}"
+        print(f"⚠️ Error de conexión en {endpoint}: {e}")
+        return None, "No se pudo generar el comprobante en este momento. Inténtalo más tarde."
 
 
 def obtener_voucher_ejemplo(comando, user_id=0):
@@ -508,7 +512,7 @@ def registrar_beta(bot):
         dato, error, _ = obtener_voucher_ejemplo(comando, message.from_user.id)
 
         if not dato:
-            bot.reply_to(message, f"❌ <b>No se pudo cargar el ejemplo de {nombre}.</b>\n\n<code>{error}</code>", parse_mode="HTML")
+            bot.reply_to(message, f"❌ <b>No se pudo cargar el ejemplo de {nombre}.</b>\n\n{error}", parse_mode="HTML")
             return
 
         doc = _preparar_documento(dato)
@@ -558,7 +562,7 @@ def registrar_beta(bot):
 
         dato, error, _ = obtener_voucher_ejemplo(comando, call.from_user.id)
         if not dato:
-            bot.send_message(call.message.chat.id, f"❌ <b>No se pudo cargar el ejemplo de {nombre}.</b>\n\n<code>{error}</code>", parse_mode="HTML")
+            bot.send_message(call.message.chat.id, f"❌ <b>No se pudo cargar el ejemplo de {nombre}.</b>\n\n{error}", parse_mode="HTML")
             return
 
         doc = _preparar_documento(dato)
@@ -795,4 +799,11 @@ def registrar_beta(bot):
                 parse_mode="HTML"
             )
         else:
-            bot.reply_to(message, f"❌ <b>Error:</b> {error}", parse_mode="HTML")
+            bot.reply_to(
+                message,
+                f"⚠️ <b>No se pudo generar el voucher.</b>\n"
+                f"{error}\n\n"
+                f"📌 <b>Formato correcto:</b>\n"
+                f"<code>/{comando} monto|titular|3 dígitos|mensaje|destino</code>",
+                parse_mode="HTML"
+            )
