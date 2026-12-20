@@ -1,2 +1,4 @@
-pyTelegramBotAPI>=4.20,<6
-requests>=2.31,<3
+pyTelegramBotAPI>=4.20,<5
+requests>=2.32.4,<3
+Pillow>=11.3,<13
+tzdata>=2025.2,<2027

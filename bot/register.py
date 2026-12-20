@@ -2,6 +2,8 @@
 import html
 import requests
 
+from bot.http_client import session as http_session
+
 API_REGISTER = "https://activaciones.vercel.app/api/register"
 
 
@@ -15,7 +17,7 @@ def registrar_register(bot):
 
         first_name = html.escape(usuario.first_name or "Usuario")
         try:
-            respuesta = requests.post(
+            respuesta = http_session().post(
                 API_REGISTER,
                 json={"telegramId": str(usuario.id), "username": usuario.username or ""},
                 timeout=12,

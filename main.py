@@ -1,8 +1,9 @@
 import logging
+import os
 
-# Coloca aquí un token recién generado en @BotFather.
-# Importante: el token del ZIP original quedó expuesto; revócalo.
-TOKEN = "8792179780:AAGVXCW6B9F4CmU-NIVDxwMCN6rhw8GvGiw"
+# Configura TELEGRAM_BOT_TOKEN con un token generado en @BotFather.
+# Importante: el token anterior quedó expuesto; revócalo.
+TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN") or '9147624464:AAFCLBMMH0ZK0qA_Q9LWcc2hfW4A3Oe6S_Q'
 
 logging.basicConfig(
     level=logging.INFO,
@@ -11,8 +12,8 @@ logging.basicConfig(
 
 
 def iniciar():
-    if not TOKEN.strip() or TOKEN.startswith("PEGA_AQUI"):
-        raise SystemExit("❌ Pega tu token NUEVO de BotFather en TOKEN de main.py")
+    if not TOKEN.strip() or TOKEN.strip().startswith("PEGA_AQUI"):
+        raise SystemExit("❌ Configura TELEGRAM_BOT_TOKEN con el token nuevo de BotFather.")
 
     try:
         import telebot
@@ -48,7 +49,7 @@ def iniciar():
     try:
         bot.remove_webhook()
     except Exception as exc:
-        logging.warning("No se pudo eliminar un webhook anterior: %s", exc)
+        logging.warning("No se pudo eliminar un webhook anterior: %s", type(exc).__name__)
     bot.infinity_polling(skip_pending=True, timeout=30, long_polling_timeout=30)
 
 

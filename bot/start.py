@@ -1,4 +1,6 @@
 import html
+
+from bot.media import send_photo
 from telebot import types
 
 
@@ -37,7 +39,8 @@ def registrar_start(bot):
             "puedes contactar con @tuchuckynet_x"
         )
 
-        bot.send_photo(
+        send_photo(
+            bot,
             message.chat.id,
             photo=foto_banner,
             caption=caption_texto,

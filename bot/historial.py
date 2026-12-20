@@ -1,6 +1,8 @@
 import time
 import uuid
 import requests
+
+from bot.http_client import session as http_session
 from telebot import types
 
 
@@ -15,7 +17,6 @@ HISTORIAL_SESIONES = {}
 HISTORIAL_POR_PAGINA = 3
 HISTORIAL_TTL_SEGUNDOS = 900  # 15 minutos
 
-http = requests.Session()
 
 
 # =========================================================
@@ -33,7 +34,7 @@ def registrar_venta_historial(telegram_id, username, email, products, credits_us
     }
 
     try:
-        respuesta = http.post(
+        respuesta = http_session().post(
             API_SALES,
             json=payload,
             timeout=10
@@ -55,7 +56,7 @@ def consultar_historial_ventas(telegram_id):
     params = {"telegramId": tid_buscado}
 
     try:
-        respuesta = http.get(
+        respuesta = http_session().get(
             API_SALES,
             params=params,
             timeout=10
@@ -98,7 +99,7 @@ def consultar_historial_ventas(telegram_id):
 def _limpiar_sesiones_historial():
     ahora = time.time()
     expiradas = [
-        k for k, v in HISTORIAL_SESIONES.items()
+        k for k, v in HISTORIAL_SESIONES.copy().items()
         if ahora - v.get("ts", 0) > HISTORIAL_TTL_SEGUNDOS
     ]
     for k in expiradas:
@@ -306,7 +307,7 @@ def registrar_historial(bot):
         )
 
     @bot.callback_query_handler(
-        func=lambda call: call.data.startswith("hist:pag:")
+        func=lambda call: (call.data or "").startswith("hist:pag:")
     )
     def historial_paginar(call):
         _limpiar_sesiones_historial()
@@ -347,7 +348,7 @@ def registrar_historial(bot):
             print(f"[HISTORIAL] Error paginando: {e}")
 
     @bot.callback_query_handler(
-        func=lambda call: call.data.startswith("hist:ver:")
+        func=lambda call: (call.data or "").startswith("hist:ver:")
     )
     def historial_ver_detalle(call):
         _limpiar_sesiones_historial()
@@ -395,7 +396,7 @@ def registrar_historial(bot):
             print(f"[HISTORIAL] Error mostrando detalle: {e}")
 
     @bot.callback_query_handler(
-        func=lambda call: call.data.startswith("hist:cerrar:")
+        func=lambda call: (call.data or "").startswith("hist:cerrar:")
     )
     def historial_cerrar(call):
         partes = call.data.split(":")

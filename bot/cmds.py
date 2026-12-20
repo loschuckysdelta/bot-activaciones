@@ -1,4 +1,6 @@
-from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, InputMediaPhoto
+from bot.media import send_photo, edit_photo
+
+from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 def registrar_cmds(bot):
 
@@ -101,7 +103,8 @@ def registrar_cmds(bot):
     # Comando /cmds (y alias)
     @bot.message_handler(commands=["cmds", "commands", "help"])
     def cmds(message):
-        bot.send_photo(
+        send_photo(
+            bot,
             message.chat.id,
             photo=URL_IMAGEN_PRINCIPAL,
             caption=TEXTO_PRINCIPAL,
@@ -133,10 +136,13 @@ def registrar_cmds(bot):
             return
 
         try:
-            bot.edit_message_media(
+            edit_photo(
+                bot,
+                foto,
                 chat_id=chat_id,
                 message_id=message_id,
-                media=InputMediaPhoto(media=foto, caption=texto, parse_mode="HTML"),
+                caption=texto,
+                parse_mode="HTML",
                 reply_markup=markup
             )
         except Exception as error:

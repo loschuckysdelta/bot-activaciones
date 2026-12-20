@@ -1,5 +1,7 @@
 import requests
 
+from bot.http_client import session as http_session
+
 # ==========================================
 # API PARA AGREGAR CRÉDITOS
 # ==========================================
@@ -101,7 +103,7 @@ def registrar_dar(bot):
 
         try:
 
-            response = requests.post(
+            response = http_session().post(
                 API_CREDITOS,
                 json=payload,
                 timeout=15

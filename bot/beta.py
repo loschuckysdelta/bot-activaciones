@@ -1,4 +1,7 @@
+from bot.media import cached_media, send_photo
+
 import base64
+import html
 import io
 import json
 import os
@@ -7,8 +10,10 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-import requests
+from bot.http_client import session as http_session
+from PIL import Image, ImageDraw, ImageFont
 from telebot import types
+from telebot.apihelper import ApiTelegramException
 
 # ========================================================
 # 1. CONFIGURACIÓN DE API Y TOKENS
@@ -16,12 +21,13 @@ from telebot import types
 
 URL_VOUCHERS = "https://chucky-vouchers.vercel.app/api"
 URL_ACTIVACIONES = "https://activaciones.vercel.app/api"
-X_TOKEN = "4d5a7b9c1e2f3a4b5c6d7e8f9a0b1c2d"
+X_TOKEN = (os.environ.get("ACTIVACIONES_X_TOKEN", "").strip() or '4d5a7b9c1e2f3a4b5c6d7e8f9a0b1c2d')
 
 ADMIN_IDS = [8635600472]
 LINK_ADMIN = "https://t.me/tuchuckynet_x"
 LINK_DESCARGA = "https://ypfk-plus.vercel.app/"
 URL_IMAGEN_PROMO = "https://i.postimg.cc/15tzKhC1/image.png"
+TEXTO_MARCA_AGUA = "loschuckys.com • VERSIÓN GRATIS"
 
 # ========================================================
 # 2. ARCHIVOS, CARPETA DE VOUCHERS Y CACHÉ
@@ -70,9 +76,11 @@ NOMBRES_SERVICIOS = {
     "caja": "Caja"
 }
 
+BLOQUEOS_EJEMPLOS = {comando: threading.Lock() for comando in NOMBRES_SERVICIOS}
+
 
 # ========================================================
-# FUNCIONES AUXILIARES DE PERSISTENCIA Y FORMATO
+# FUNCIONES AUXILIARES DE PERSISTENCIA, MARCA DE AGUA Y FORMATO
 # ========================================================
 
 def cargar_grupos():
@@ -129,11 +137,15 @@ def texto_antispam(segundos):
     return f"{segundos}s"
 
 
-def _fecha_peru():
+def _ahora_peru():
     try:
-        return datetime.now(ZoneInfo("America/Lima")).strftime("%Y-%m-%d")
+        return datetime.now(ZoneInfo("America/Lima"))
     except Exception:
-        return datetime.now().strftime("%Y-%m-%d")
+        return datetime.now()
+
+
+def _fecha_peru():
+    return _ahora_peru().strftime("%Y-%m-%d")
 
 
 def _leer_usos():
@@ -155,6 +167,61 @@ def _guardar_usos(datos):
     os.replace(temporal, ARCHIVO_USOS_DIARIOS)
 
 
+def _cargar_fuente_marca(tamaño):
+    rutas_fuentes = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "C:\\Windows\\Fonts\\arialbd.ttf",
+        "C:\\Windows\\Fonts\\arial.ttf",
+    ]
+    for ruta in rutas_fuentes:
+        if os.path.isfile(ruta):
+            try:
+                return ImageFont.truetype(ruta, tamaño)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def aplicar_marca_de_agua(imagen_bytes, texto=TEXTO_MARCA_AGUA):
+    """Aplica una marca de agua diagonal semitransparente a la imagen."""
+    try:
+        base = Image.open(io.BytesIO(imagen_bytes)).convert("RGBA")
+        ancho, alto = base.size
+
+        capa_marca = Image.new("RGBA", (ancho, alto), (255, 255, 255, 0))
+        tamaño_fuente = max(18, int(min(ancho, alto) * 0.055))
+        fuente = _cargar_fuente_marca(tamaño_fuente)
+
+        draw_temp = ImageDraw.Draw(capa_marca)
+        bbox = draw_temp.textbbox((0, 0), texto, font=fuente)
+        texto_w = bbox[2] - bbox[0]
+        texto_h = bbox[3] - bbox[1]
+
+        diag = int((ancho ** 2 + alto ** 2) ** 0.5)
+        patron = Image.new("RGBA", (diag, diag), (255, 255, 255, 0))
+        draw = ImageDraw.Draw(patron)
+
+        paso_x = texto_w + max(60, int(ancho * 0.12))
+        paso_y = texto_h + max(80, int(alto * 0.14))
+
+        for y in range(0, diag, paso_y):
+            for x in range(0, diag, paso_x):
+                draw.text((x, y), texto, font=fuente, fill=(255, 0, 0, 85))
+
+        rotada = patron.rotate(30, expand=False)
+        offset_x = (rotada.width - ancho) // 2
+        offset_y = (rotada.height - alto) // 2
+        recorte = rotada.crop((offset_x, offset_y, offset_x + ancho, offset_y + alto))
+
+        resultado = Image.alpha_composite(base, recorte).convert("RGB")
+        salida = io.BytesIO()
+        resultado.save(salida, format="PNG")
+        return salida.getvalue()
+    except Exception as exc:
+        print(f"⚠️ No se pudo aplicar marca de agua: {exc}")
+        return imagen_bytes
+
+
 # ========================================================
 # 4. CONSULTAR DÍAS DEL USUARIO
 # ========================================================
@@ -164,7 +231,7 @@ def consultar_dias_api(user_id):
     url = f"{URL_ACTIVACIONES}/user?id={user_id}"
 
     try:
-        response = requests.get(url, headers=headers, timeout=5)
+        response = http_session().get(url, headers=headers, timeout=5)
         if response.status_code == 200:
             data = response.json()
             if data.get("success") is True and "user" in data:
@@ -186,78 +253,74 @@ def consultar_dias_api(user_id):
 # ========================================================
 
 def evaluar_permiso(chat_id, user_id, comando):
+    """
+    Retorna: (permitido: bool, mensaje: str, motivo: str, con_marca_agua: bool)
+    """
     ahora = time.time()
-    try:
-        hoy_dt = datetime.now(ZoneInfo("America/Lima"))
-    except Exception:
-        hoy_dt = datetime.now()
+    hoy_dt = _ahora_peru()
 
-    if chat_id < 0:
-        if chat_id in GRUPOS_AUTORIZADOS:
-            grupo_info = GRUPOS_AUTORIZADOS[chat_id]
+    # 1. Grupo Puente Autorizado (VIP)
+    if chat_id < 0 and chat_id in GRUPOS_AUTORIZADOS:
+        grupo_info = GRUPOS_AUTORIZADOS[chat_id]
 
-            fecha_exp_str = grupo_info.get("fecha_expiracion")
-            if fecha_exp_str:
-                try:
-                    fecha_exp = datetime.strptime(fecha_exp_str, "%Y-%m-%d").replace(tzinfo=ZoneInfo("America/Lima"))
-                except Exception:
-                    fecha_exp = datetime.strptime(fecha_exp_str, "%Y-%m-%d")
+        fecha_exp_str = grupo_info.get("fecha_expiracion")
+        if fecha_exp_str:
+            fecha_exp = datetime.strptime(fecha_exp_str, "%Y-%m-%d")
+            if hoy_dt.tzinfo is not None:
+                fecha_exp = fecha_exp.replace(tzinfo=hoy_dt.tzinfo)
 
-                if hoy_dt > fecha_exp:
-                    return False, (
-                        "⚠️ <b>¡La licencia de este Grupo Puente ha expirado!</b>\n\n"
-                        "❌ El tiempo de alquiler o activación del grupo ha concluido y el bot ha suspendido el servicio.\n\n"
-                        "📱 <b>¿Deseas renovar el Grupo Puente?</b>\n"
-                        "✅ Contacta inmediatamente con el administrador para adquirir una nueva licencia."
-                    ), "grupo_expirado"
+            if hoy_dt > fecha_exp:
+                return False, (
+                    "⚠️ <b>¡La licencia de este Grupo Puente ha expirado!</b>\n\n"
+                    "❌ El tiempo de alquiler o activación del grupo ha concluido y el bot ha suspendido el servicio.\n\n"
+                    "📱 <b>¿Deseas renovar el Grupo Puente?</b>\n"
+                    "✅ Contacta inmediatamente con el administrador para adquirir una nueva licencia."
+                ), "grupo_expirado", False
 
-            anti_spam = int(grupo_info.get("anti_spam", 5))
-            cooldown = COOLDOWN_GRUPOS.setdefault(chat_id, {})
+        anti_spam = int(grupo_info.get("anti_spam", 5))
+        cooldown = COOLDOWN_GRUPOS.setdefault(chat_id, {})
 
-            transcurrido = ahora - cooldown.get(user_id, 0)
-            if transcurrido < anti_spam:
-                espera = max(1, int(anti_spam - transcurrido + 0.999))
-                return False, f"⏳ Espera <b>{texto_antispam(espera)}</b> antes de volver a usar un comando.", "antispam"
+        transcurrido = ahora - cooldown.get(user_id, 0)
+        if transcurrido < anti_spam:
+            espera = max(1, int(anti_spam - transcurrido + 0.999))
+            return False, f"⏳ Espera <b>{texto_antispam(espera)}</b> antes de volver a usar un comando.", "antispam", False
 
-            cooldown[user_id] = ahora
+        cooldown[user_id] = ahora
 
-            return True, (
-                "👥 <b>Grupo Puente Autorizado (VIP)</b>\n"
-                "♾️ Todos los comandos desbloqueados (Ilimitado)"
-            ), "ok"
+        return True, (
+            "👥 <b>Grupo Puente Autorizado (VIP)</b>\n"
+            "♾️ Todos los comandos desbloqueados (Ilimitado)"
+        ), "ok", False
 
+    # 2. Privado o grupo NO autorizado: aplicar antispam
     anti_spam = 5
     transcurrido = ahora - COOLDOWN_PRIVADO.get(user_id, 0)
     if transcurrido < anti_spam:
         espera = max(1, int(anti_spam - transcurrido + 0.999))
-        return False, f"⏳ Espera <b>{texto_antispam(espera)}</b> antes de usar otro comando.", "antispam"
+        return False, f"⏳ Espera <b>{texto_antispam(espera)}</b> antes de usar otro comando.", "antispam", False
     COOLDOWN_PRIVADO[user_id] = ahora
 
     tiene_dias, cantidad_dias = consultar_dias_api(user_id)
 
-    if comando in SERVICIOS_SOLO_CON_DIAS:
-        if not tiene_dias:
-            return False, (
-                "⚠️ <b>¡Acceso restringido!</b>\n\n"
-                f"El servicio <b>/{comando}</b> requiere que tengas <b>días activos</b> en tu perfil.\n\n"
-                "📱 <b>¿Deseas adquirir días o la APP completa?</b>\n"
-                "✅ Contacta al administrador."
-            ), "requiere_dias"
-
+    # Si tiene días activos -> ilimitado y SIN marca de agua
+    if tiene_dias:
         return True, (
             "🌟 <b>Plan activo</b>\n"
             f"📅 Días restantes: <b>{cantidad_dias}</b>\n"
             f"♾️ Acceso concedido a /{comando}"
-        ), "ok"
+        ), "ok", False
 
+    # 3. Sin días activos: servicios exclusivos de pago
+    if comando in SERVICIOS_SOLO_CON_DIAS:
+        return False, (
+            "⚠️ <b>¡Acceso restringido!</b>\n\n"
+            f"El servicio <b>/{comando}</b> requiere que tengas <b>días activos</b> en tu perfil.\n\n"
+            "📱 <b>¿Deseas adquirir días o la APP completa?</b>\n"
+            "✅ Contacta al administrador."
+        ), "requiere_dias", False
+
+    # 4. Sin días activos: servicio con consulta gratis diaria
     if comando in SERVICIOS_CON_GRATIS:
-        if tiene_dias:
-            return True, (
-                "🌟 <b>Plan activo</b>\n"
-                f"📅 Días restantes: <b>{cantidad_dias}</b>\n"
-                "♾️ Consultas ilimitadas"
-            ), "ok"
-
         with BLOQUEO_USOS:
             hoy_str = hoy_dt.strftime("%Y-%m-%d")
             datos = _leer_usos()
@@ -265,30 +328,31 @@ def evaluar_permiso(chat_id, user_id, comando):
             clave = str(user_id)
             usados = int(datos.get(clave, {}).get("usos", 0))
 
+            # 2da consulta o más -> PERMITIR pero CON marca de agua + mensaje de límite agotado abajo
             if usados >= 1:
-                return False, (
-                    "⚠️ <b>¡Tu consulta gratis diaria de Yape se agotó!</b>\n\n"
+                return True, (
+                    "⚠️ <b>¡Tu consulta gratis diaria ya se agotó!</b>\n\n"
                     f"👤 Tu ID: <code>{user_id}</code>\n"
-                    "📊 Usaste <b>1/1</b> consulta gratuita de Yape hoy.\n\n"
-                    "📸 Consulta la oferta especial a continuación para obtener consultas ilimitadas.\n\n"
-                    "📱 <b>¿Deseas comprar la APP o adquirir días?</b>\n"
-                    "✅ Contacta al administrador o vuelve mañana."
-                ), "limite_agotado"
+                    "📊 Restantes hoy: <b>0/1</b>\n"
+                    "🖼️ Este comprobante se envió <b>con marca de agua</b>.\n\n"
+                    "📱 <b>Compra días para obtener uso ilimitado y sin marca de agua.</b>"
+                ), "limite_agotado_watermark", True
 
+            # 1ra consulta gratis -> SIN marca de agua
             datos[clave] = {"fecha": hoy_str, "usos": usados + 1}
             try:
                 _guardar_usos(datos)
             except OSError as error:
                 print(f"❌ No se pudo guardar el contador diario: {error}")
-                return False, "⚠️ No se pudo registrar tu consulta. Intenta nuevamente.", "error"
+                return False, "⚠️ No se pudo registrar tu consulta. Intenta nuevamente.", "error", False
 
         return True, (
-            "🎁 <b>Plan gratuito</b>\n"
-            f"📊 Consulta Yape diaria: <b>{usados + 1}/1</b>\n"
+            "🎁 <b>Consulta gratuita diaria (SIN marca de agua)</b>\n"
+            f"📊 Uso diario: <b>1/1</b>\n"
             "🔎 Restantes hoy: <b>0</b>"
-        ), "ok"
+        ), "ok", False
 
-    return False, "❌ Comando no reconocido.", "error"
+    return False, "❌ Comando no reconocido.", "error", False
 
 
 # ========================================================
@@ -317,7 +381,7 @@ def solicitar_voucher_api(endpoint, payload):
     }
 
     try:
-        response = requests.post(url, json=payload, headers=headers, timeout=20)
+        response = http_session().post(url, json=payload, headers=headers, timeout=20)
         if response.status_code == 200:
             data = response.json()
             if data.get("status") and "base64" in data:
@@ -329,7 +393,6 @@ def solicitar_voucher_api(endpoint, payload):
             print(f"⚠️ Respuesta inválida en {endpoint}: {data}")
             return None, "Verifica que los datos estén bien escritos e inténtalo de nuevo."
         else:
-            # Solo se imprime en consola; el usuario nunca ve el error crudo de la API
             print(f"⚠️ Error {response.status_code} en {endpoint}: {response.text}")
             return None, "Verifica que los datos estén bien escritos e inténtalo de nuevo."
     except Exception as e:
@@ -338,7 +401,7 @@ def solicitar_voucher_api(endpoint, payload):
 
 
 def obtener_voucher_ejemplo(comando, user_id=0):
-    with BLOQUEO_VOUCHERS:
+    with BLOQUEOS_EJEMPLOS[comando]:
         if comando in EJEMPLOS_CACHE:
             return EJEMPLOS_CACHE[comando], None, False
 
@@ -443,9 +506,11 @@ def enviar_limite_alcanzado(bot, message, texto):
         "reply_to_message_id": message.message_id,
     }
     try:
-        bot.send_photo(message.chat.id, photo=URL_IMAGEN_PROMO, caption=mensaje, **kwargs)
+        send_photo(bot, message.chat.id, photo=URL_IMAGEN_PROMO, caption=mensaje, **kwargs)
     except Exception as exc:
         print(f"No se pudo enviar la imagen promocional: {exc}")
+        if isinstance(exc, ApiTelegramException) and exc.error_code == 429:
+            return
         bot.send_message(message.chat.id, mensaje, **kwargs)
 
 
@@ -512,20 +577,26 @@ def registrar_beta(bot):
         dato, error, _ = obtener_voucher_ejemplo(comando, message.from_user.id)
 
         if not dato:
-            bot.reply_to(message, f"❌ <b>No se pudo cargar el ejemplo de {nombre}.</b>\n\n{error}", parse_mode="HTML")
+            bot.reply_to(message, f"❌ <b>No se pudo cargar el ejemplo de {nombre}.</b>\n\n{html.escape(str(error))}", parse_mode="HTML")
             return
 
-        doc = _preparar_documento(dato)
-        bot.send_document(
-            chat_id=message.chat.id,
-            document=doc,
-            caption=_texto_ejemplo(indice),
-            reply_markup=_botones_ejemplo(indice),
-            parse_mode="HTML",
-            reply_to_message_id=message.message_id
-        )
+        def enviar(document):
+            return bot.send_document(
+                chat_id=message.chat.id,
+                document=document,
+                caption=_texto_ejemplo(indice),
+                reply_markup=_botones_ejemplo(indice),
+                parse_mode="HTML",
+                reply_to_message_id=message.message_id
+            )
 
-    @bot.callback_query_handler(func=lambda call: call.data and call.data.startswith("ejemplo_"))
+        def enviar_original():
+            with _preparar_documento(dato) as document:
+                return enviar(document)
+
+        cached_media(bot, ("ejemplo", comando), enviar, original=enviar_original, kind="document")
+
+    @bot.callback_query_handler(func=lambda call: call.data and (call.data or "").startswith("ejemplo_"))
     def navegar_ejemplos(call):
         if call.data == "ejemplo_nada":
             try:
@@ -562,33 +633,41 @@ def registrar_beta(bot):
 
         dato, error, _ = obtener_voucher_ejemplo(comando, call.from_user.id)
         if not dato:
-            bot.send_message(call.message.chat.id, f"❌ <b>No se pudo cargar el ejemplo de {nombre}.</b>\n\n{error}", parse_mode="HTML")
+            bot.send_message(call.message.chat.id, f"❌ <b>No se pudo cargar el ejemplo de {nombre}.</b>\n\n{html.escape(str(error))}", parse_mode="HTML")
             return
 
-        doc = _preparar_documento(dato)
-        media = types.InputMediaDocument(media=doc, caption=_texto_ejemplo(indice), parse_mode="HTML")
-
-        try:
-            bot.edit_message_media(
-                media=media,
+        def editar(document):
+            return bot.edit_message_media(
+                media=types.InputMediaDocument(
+                    media=document, caption=_texto_ejemplo(indice), parse_mode="HTML"
+                ),
                 chat_id=call.message.chat.id,
                 message_id=call.message.message_id,
                 reply_markup=_botones_ejemplo(indice)
             )
+
+        def editar_original():
+            with _preparar_documento(dato) as document:
+                return editar(document)
+
+        try:
+            cached_media(bot, ("ejemplo", comando), editar, original=editar_original, kind="document")
         except Exception as e:
             print(f"⚠️ No se pudo editar el ejemplo: {e}")
+            if isinstance(e, ApiTelegramException) and e.error_code == 429:
+                return
             try:
                 bot.delete_message(call.message.chat.id, call.message.message_id)
             except Exception:
                 pass
-            doc.seek(0)
-            bot.send_document(
-                chat_id=call.message.chat.id,
-                document=doc,
-                caption=_texto_ejemplo(indice),
-                reply_markup=_botones_ejemplo(indice),
-                parse_mode="HTML"
-            )
+            with _preparar_documento(dato) as doc:
+                bot.send_document(
+                    chat_id=call.message.chat.id,
+                    document=doc,
+                    caption=_texto_ejemplo(indice),
+                    reply_markup=_botones_ejemplo(indice),
+                    parse_mode="HTML"
+                )
 
     @bot.message_handler(commands=["resetdb"])
     def resetear_base_datos(message):
@@ -664,10 +743,7 @@ def registrar_beta(bot):
             if group_id >= 0 or anti_spam < 0 or dias_vigencia <= 0:
                 raise ValueError("Valores inválidos")
 
-            try:
-                fecha_expiracion = (datetime.now(ZoneInfo("America/Lima")) + timedelta(days=dias_vigencia)).strftime("%Y-%m-%d")
-            except Exception:
-                fecha_expiracion = (datetime.now() + timedelta(days=dias_vigencia)).strftime("%Y-%m-%d")
+            fecha_expiracion = (_ahora_peru() + timedelta(days=dias_vigencia)).strftime("%Y-%m-%d")
 
             GRUPOS_AUTORIZADOS[group_id] = {
                 "anti_spam": anti_spam,
@@ -747,9 +823,9 @@ def registrar_beta(bot):
             bot.reply_to(message, mensaje_ayuda, parse_mode="HTML")
             return
 
-        permitido, info_plan, motivo = evaluar_permiso(chat_id, user_id, comando)
+        permitido, info_plan, motivo, con_marca_agua = evaluar_permiso(chat_id, user_id, comando)
         if not permitido:
-            if motivo in ["limite_agotado", "grupo_expirado"]:
+            if motivo in ["limite_agotado", "grupo_expirado", "requiere_dias"]:
                 enviar_limite_alcanzado(bot, message, info_plan)
             elif info_plan:
                 bot.reply_to(message, info_plan, parse_mode="HTML")
@@ -782,12 +858,15 @@ def registrar_beta(bot):
             pass
 
         if img_bytes:
+            if con_marca_agua:
+                img_bytes = aplicar_marca_de_agua(img_bytes)
+
             photo_file = io.BytesIO(img_bytes)
             photo_file.name = "Screenshot_250826.png"
             caption_respuesta = (
                 f"✅ <b>Voucher {nombre_servicio} generado</b>\n\n"
-                f"💰 <b>Monto:</b> S/ {monto}\n"
-                f"👤 <b>Titular:</b> {titular}\n\n"
+                f"💰 <b>Monto:</b> S/ {html.escape(monto)}\n"
+                f"👤 <b>Titular:</b> {html.escape(titular)}\n\n"
                 "👤 <b>Estado del usuario:</b>\n"
                 f"{info_plan}"
             )
@@ -798,11 +877,15 @@ def registrar_beta(bot):
                 reply_to_message_id=message.message_id,
                 parse_mode="HTML"
             )
+
+            # Si ya había agotado su consulta gratis, enviar el mensaje promocional abajito
+            if motivo == "limite_agotado_watermark":
+                enviar_limite_alcanzado(bot, message, info_plan)
         else:
             bot.reply_to(
                 message,
                 f"⚠️ <b>No se pudo generar el voucher.</b>\n"
-                f"{error}\n\n"
+                f"{html.escape(str(error))}\n\n"
                 f"📌 <b>Formato correcto:</b>\n"
                 f"<code>/{comando} monto|titular|3 dígitos|mensaje|destino</code>",
                 parse_mode="HTML"

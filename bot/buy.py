@@ -1,6 +1,8 @@
 import io
-import threading
 import urllib.request
+
+from bot.media import cached_media
+from telebot.apihelper import ApiTelegramException
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, InputMediaPhoto
 
 
@@ -65,8 +67,6 @@ def registrar_buy(bot):
     total_slides = len(SLIDES)
 
     # Caché de file_id de Telegram para evitar re-subir imágenes
-    cache_fotos = {}
-    bloqueo_fotos = threading.Lock()
 
     def descargar_imagen_bytes(url):
         req = urllib.request.Request(
@@ -86,19 +86,14 @@ def registrar_buy(bot):
         return bio
 
     def obtener_foto(indice):
-        slide = SLIDES[indice]
-        with bloqueo_fotos:
-            file_id = cache_fotos.get(slide["key"])
-        if file_id:
-            return file_id
-        return descargar_imagen_bytes(slide["url"])
+        return descargar_imagen_bytes(SLIDES[indice]["url"])
 
-    def guardar_foto(indice, mensaje):
-        fotos = getattr(mensaje, "photo", None)
-        if fotos:
-            slide = SLIDES[indice]
-            with bloqueo_fotos:
-                cache_fotos[slide["key"]] = fotos[-1].file_id
+    def guardar_foto(indice, enviar):
+        def enviar_original():
+            with obtener_foto(indice) as foto:
+                return enviar(foto)
+
+        return cached_media(bot, SLIDES[indice]["url"], enviar, original=enviar_original)
 
     def construir_teclado(indice):
         prev_idx = (indice - 1) % total_slides
@@ -121,16 +116,20 @@ def registrar_buy(bot):
         slide = SLIDES[indice]
         teclado = construir_teclado(indice)
         try:
-            resultado = bot.send_photo(
-                message.chat.id,
-                photo=obtener_foto(indice),
-                caption=slide["caption"],
-                parse_mode="HTML",
-                reply_markup=teclado,
+            guardar_foto(
+                indice,
+                lambda foto: bot.send_photo(
+                    message.chat.id,
+                    photo=foto,
+                    caption=slide["caption"],
+                    parse_mode="HTML",
+                    reply_markup=teclado,
+                ),
             )
-            guardar_foto(indice, resultado)
         except Exception as error:
             print(f"[BUY] No se pudo enviar la foto: {error}")
+            if isinstance(error, ApiTelegramException) and error.error_code == 429:
+                return
             bot.send_message(
                 message.chat.id,
                 slide["caption"],
@@ -166,19 +165,19 @@ def registrar_buy(bot):
                     reply_markup=teclado,
                 )
             else:
-                resultado = bot.edit_message_media(
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    media=InputMediaPhoto(
-                        obtener_foto(indice),
-                        caption=slide["caption"],
-                        parse_mode="HTML",
+                guardar_foto(
+                    indice,
+                    lambda foto: bot.edit_message_media(
+                        chat_id=chat_id,
+                        message_id=message_id,
+                        media=InputMediaPhoto(foto, caption=slide["caption"], parse_mode="HTML"),
+                        reply_markup=teclado,
                     ),
-                    reply_markup=teclado,
                 )
-                guardar_foto(indice, resultado)
         except Exception as error:
             print(f"[BUY] No se pudo cambiar la diapositiva: {error}")
+            if isinstance(error, ApiTelegramException) and error.error_code == 429:
+                return
             try:
                 if contenido == "text":
                     bot.send_message(

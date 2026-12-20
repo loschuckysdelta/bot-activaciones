@@ -1,8 +1,13 @@
+import html
 import os
+from threading import Lock
 import uuid
 import requests
+
+from bot.http_client import session as http_session
 from telebot import types
 
+from bot.media import cached_media
 from bot.historial import registrar_venta_historial
 
 
@@ -42,7 +47,6 @@ CARPETA_IMAGENES = os.path.join(
 )
 NOMBRE_ARCHIVO = "logo_activacion.png"
 RUTA_IMAGEN = os.path.join(CARPETA_IMAGENES, NOMBRE_ARCHIVO)
-FILE_ID_CACHE = None
 
 
 # =========================================================
@@ -56,7 +60,6 @@ SESIONES = {}
 # HTTP SESSION
 # =========================================================
 
-http = requests.Session()
 
 
 # =========================================================
@@ -64,20 +67,20 @@ http = requests.Session()
 # =========================================================
 
 def asegurar_imagen():
-    if not os.path.exists(CARPETA_IMAGENES):
-        os.makedirs(CARPETA_IMAGENES, exist_ok=True)
-
     if os.path.exists(RUTA_IMAGEN):
         return
 
     try:
-        respuesta = http.get(URL_IMAGEN, stream=True, timeout=10)
-        if respuesta.status_code == 200:
-            with open(RUTA_IMAGEN, "wb") as archivo:
-                for chunk in respuesta.iter_content(chunk_size=1024):
-                    if chunk:
-                        archivo.write(chunk)
-    except Exception as e:
+        os.makedirs(CARPETA_IMAGENES, exist_ok=True)
+        with http_session().get(URL_IMAGEN, stream=True, timeout=10) as respuesta:
+            respuesta.raise_for_status()
+            temporal = RUTA_IMAGEN + ".tmp"
+            with open(temporal, "wb") as archivo:
+                for chunk in respuesta.iter_content(chunk_size=65536):
+                    archivo.write(chunk)
+            if os.path.getsize(temporal):
+                os.replace(temporal, RUTA_IMAGEN)
+    except (OSError, requests.RequestException) as e:
         print(f"[ACTIVATE] Error descargando imagen: {e}")
 
 
@@ -87,7 +90,7 @@ def asegurar_imagen():
 
 def consultar_usuario_yape(correo):
     try:
-        respuesta = http.get(
+        respuesta = http_session().get(
             API_INFO_USER,
             params={"email": correo},
             timeout=10
@@ -126,7 +129,7 @@ def obtener_licencias(datos):
 
 def consultar_creditos(telegram_id):
     try:
-        respuesta = http.get(
+        respuesta = http_session().get(
             API_USER,
             params={"id": str(telegram_id)},
             timeout=10
@@ -169,7 +172,7 @@ def descontar_creditos(telegram_id, cantidad):
     }
 
     try:
-        respuesta = http.post(
+        respuesta = http_session().post(
             API_DEDUCT_CREDITS,
             json=payload,
             timeout=10
@@ -239,7 +242,7 @@ def generar_texto(correo, licencias, precio=0, creditos=0):
     return (
         f"[<b>#YapeXpress</b>] ➣ ACTIVAR LICENCIAS\n\n"
         f"[📧] <b>CLIENTE</b>\n"
-        f"- Correo ➣ <code>{correo}</code>\n\n"
+        f"- Correo ➣ <code>{html.escape(correo)}</code>\n\n"
         f"[👨‍💼] <b>TU ESTADO</b>\n"
         f"- Sistema ➣ ACTIVO\n"
         f"- Créditos ➣ <b>{creditos} disponibles</b>\n\n"
@@ -263,7 +266,7 @@ def generar_texto_confirmacion(correo, productos, precio):
     return (
         f"[<b>#YapeXpress</b>] ➣ CONFIRMAR ACTIVACIÓN\n\n"
         f"[📧] <b>CLIENTE</b>\n"
-        f"- Correo ➣ <code>{correo}</code>\n\n"
+        f"- Correo ➣ <code>{html.escape(correo)}</code>\n\n"
         f"[🔐] <b>LICENCIAS</b>\n"
         f"- Productos ➣ <b>{productos_str}</b>\n\n"
         f"[💰] <b>COSTO</b>\n"
@@ -361,16 +364,12 @@ def generar_teclado_confirmacion(token):
 
 def registrar_activate(bot):
 
-    asegurar_imagen()
-
     # =====================================================
     # /activate
     # =====================================================
 
     @bot.message_handler(commands=["activate"])
     def activate(message):
-        global FILE_ID_CACHE
-
         args = message.text.split(maxsplit=1)
 
         if len(args) < 2:
@@ -412,7 +411,7 @@ def registrar_activate(bot):
                 bot.reply_to(
                     message,
                     "❌ <b>CORREO NO ENCONTRADO</b>\n\n"
-                    f"📧 <code>{correo}</code>\n\n"
+                    f"📧 <code>{html.escape(correo)}</code>\n\n"
                     "El correo no existe en el sistema.",
                     parse_mode="HTML"
                 )
@@ -432,7 +431,7 @@ def registrar_activate(bot):
             bot.reply_to(
                 message,
                 "🚫 <b>USUARIO BLOQUEADO</b>\n\n"
-                f"📧 <code>{correo}</code>\n\n"
+                f"📧 <code>{html.escape(correo)}</code>\n\n"
                 "No se pueden realizar activaciones.",
                 parse_mode="HTML"
             )
@@ -458,34 +457,20 @@ def registrar_activate(bot):
         texto = generar_texto(correo, licencias, precio, creditos)
         teclado = generar_teclado(token, licencias, SESIONES[token]["original"])
 
-        try:
-            if FILE_ID_CACHE:
-                bot.send_photo(
-                    message.chat.id,
-                    FILE_ID_CACHE,
-                    caption=texto,
-                    reply_markup=teclado,
-                    parse_mode="HTML"
-                )
-            elif os.path.exists(RUTA_IMAGEN):
+        def enviar(photo):
+            return bot.send_photo(
+                message.chat.id, photo, caption=texto, reply_markup=teclado, parse_mode="HTML"
+            )
+
+        def enviar_original():
+            asegurar_imagen()
+            if os.path.exists(RUTA_IMAGEN):
                 with open(RUTA_IMAGEN, "rb") as photo:
-                    msg = bot.send_photo(
-                        message.chat.id,
-                        photo,
-                        caption=texto,
-                        reply_markup=teclado,
-                        parse_mode="HTML"
-                    )
-                    FILE_ID_CACHE = msg.photo[-1].file_id
-            else:
-                msg = bot.send_photo(
-                    message.chat.id,
-                    URL_IMAGEN,
-                    caption=texto,
-                    reply_markup=teclado,
-                    parse_mode="HTML"
-                )
-                FILE_ID_CACHE = msg.photo[-1].file_id
+                    return enviar(photo)
+            return enviar(URL_IMAGEN)
+
+        try:
+            cached_media(bot, URL_IMAGEN, enviar, original=enviar_original)
         except Exception as e:
             print(f"[ACTIVATE] Error enviando panel: {e}")
 
@@ -495,10 +480,10 @@ def registrar_activate(bot):
     # =====================================================
 
     @bot.callback_query_handler(
-        func=lambda call: call.data.startswith("lic:yape:")
-        or call.data.startswith("lic:bcp:")
-        or call.data.startswith("lic:ibk:")
-        or call.data.startswith("lic:bbva:")
+        func=lambda call: (call.data or "").startswith("lic:yape:")
+        or (call.data or "").startswith("lic:bcp:")
+        or (call.data or "").startswith("lic:ibk:")
+        or (call.data or "").startswith("lic:bbva:")
     )
     def toggle_banco(call):
         partes = call.data.split(":")
@@ -553,7 +538,7 @@ def registrar_activate(bot):
     # =====================================================
 
     @bot.callback_query_handler(
-        func=lambda call: call.data.startswith("lic:continuar:")
+        func=lambda call: (call.data or "").startswith("lic:continuar:")
     )
     def continuar(call):
         partes = call.data.split(":")
@@ -609,7 +594,7 @@ def registrar_activate(bot):
     # =====================================================
 
     @bot.callback_query_handler(
-        func=lambda call: call.data.startswith("lic:regresar:")
+        func=lambda call: (call.data or "").startswith("lic:regresar:")
     )
     def regresar(call):
         partes = call.data.split(":")
@@ -656,8 +641,11 @@ def registrar_activate(bot):
     # CONFIRMAR -> ACTIVAR, DESCONTAR CRÉDITOS Y GUARDAR HISTORIAL
     # =====================================================
 
+    bloqueo_confirmaciones = Lock()
+    confirmaciones = set()
+
     @bot.callback_query_handler(
-        func=lambda call: call.data.startswith("lic:confirmar:")
+        func=lambda call: (call.data or "").startswith("lic:confirmar:")
     )
     def confirmar(call):
         partes = call.data.split(":")
@@ -677,11 +665,26 @@ def registrar_activate(bot):
             bot.answer_callback_query(call.id, "❌ Este menú no te pertenece.", show_alert=True)
             return
 
+        claves = {("usuario", sesion["telegram_id"]), ("correo", sesion["correo"])}
+        with bloqueo_confirmaciones:
+            ocupado = not claves.isdisjoint(confirmaciones)
+            if not ocupado:
+                confirmaciones.update(claves)
+        if ocupado:
+            bot.answer_callback_query(call.id)
+            return
+        try:
+            procesar_confirmacion(call, sesion, token)
+        finally:
+            with bloqueo_confirmaciones:
+                confirmaciones.difference_update(claves)
+
+    def procesar_confirmacion(call, sesion, token):
         telegram_id = sesion["telegram_id"]
         username = call.from_user.username or sesion.get("username", "")
         correo = sesion["correo"]
         original = sesion["original"]
-        licencias = sesion["licencias"]
+        licencias = sesion["licencias"].copy()
 
         consulta_previa = consultar_usuario_yape(correo)
 
@@ -754,7 +757,7 @@ def registrar_activate(bot):
                 "bbva": seleccion_final["bbva"]
             }
 
-            respuesta = http.post(
+            respuesta = http_session().post(
                 API_ACTIVATE_USER,
                 params={"email": correo},
                 json=payload,
@@ -872,9 +875,9 @@ def registrar_activate(bot):
     # =====================================================
 
     @bot.callback_query_handler(
-        func=lambda call: call.data.startswith("lic:volver:")
-        or call.data.startswith("lic:salir:")
-        or call.data.startswith("lic:cancelar:")
+        func=lambda call: (call.data or "").startswith("lic:volver:")
+        or (call.data or "").startswith("lic:salir:")
+        or (call.data or "").startswith("lic:cancelar:")
     )
     def cerrar_panel(call):
         partes = call.data.split(":")
@@ -883,6 +886,9 @@ def registrar_activate(bot):
         bot.answer_callback_query(call.id)
 
         if token:
+            sesion = SESIONES.get(token)
+            if sesion and call.from_user.id != sesion["telegram_id"]:
+                return
             SESIONES.pop(token, None)
 
         try:

@@ -1,9 +1,10 @@
 import html
 import requests
 
+from bot.http_client import session as http_session
+
 API_USER = "https://activaciones.vercel.app/api/user"
 
-session = requests.Session()
 
 
 def registrar_me(bot):
@@ -25,7 +26,7 @@ def registrar_me(bot):
             # CONSULTAR USUARIO
             # =========================
 
-            response = session.get(
+            response = http_session().get(
                 API_USER,
                 params={"id": str(usuario.id)},
                 timeout=5
