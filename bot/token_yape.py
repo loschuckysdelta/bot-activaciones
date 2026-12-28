@@ -1,11 +1,5 @@
-from bot.media import send_photo, edit_photo
-
 import html
-import os
-from threading import Lock
 import requests
-
-from bot.http_client import session as http_session
 from telebot import types
 
 
@@ -16,7 +10,7 @@ from telebot import types
 API_CREAR_TOKEN = "https://server-yape.vercel.app/api/xpress/create_token"
 API_DESCONTAR = "https://activaciones.vercel.app/api/deduct_credits"
 
-API_KEY = os.environ.get("YAPE_API_KEY", "")
+API_KEY = "MELEYS"
 
 IMAGEN_MENU = "https://i.postimg.cc/3J2jGDLD/image.png"
 
@@ -32,7 +26,6 @@ SELECCION_TOKEN = {}
 
 # Evita dobles clics simultáneos por usuario
 GENERANDO_TOKEN = set()
-BLOQUEO_GENERANDO_TOKEN = Lock()
 
 
 def editar_mensaje(bot, call, caption, reply_markup=None):
@@ -74,7 +67,7 @@ def texto_menu(obj, dias):
     costo = COSTOS_TOKEN.get(dias, 0)
 
     return (
-        "🎟 <b>[#YapeXCenter_bot] • GENERADOR DE TOKENS</b>\n"
+        "🎟 <b>[#YapeXpress] • GENERADOR DE TOKENS</b>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         f"👤 <b>Usuario:</b> {html.escape(username)}\n"
         f"🆔 <b>ID:</b> <code>{usuario.id}</code>\n"
@@ -167,8 +160,7 @@ def registrar_token_yape(bot):
 
         SELECCION_TOKEN[user_id] = 7
 
-        send_photo(
-            bot,
+        bot.send_photo(
             message.chat.id,
             photo=IMAGEN_MENU,
             caption=texto_menu(message, 7),
@@ -240,17 +232,15 @@ def registrar_token_yape(bot):
 
         user_id = call.from_user.id
 
-        with BLOQUEO_GENERANDO_TOKEN:
-            en_proceso = user_id in GENERANDO_TOKEN
-            if not en_proceso:
-                GENERANDO_TOKEN.add(user_id)
-        if en_proceso:
+        if user_id in GENERANDO_TOKEN:
             bot.answer_callback_query(
                 call.id,
                 "⏳ Ya se está procesando tu token...",
                 show_alert=False
             )
             return
+
+        GENERANDO_TOKEN.add(user_id)
 
         try:
             dias = SELECCION_TOKEN.get(user_id, 7)
@@ -274,7 +264,7 @@ def registrar_token_yape(bot):
 
             try:
 
-                respuesta_token = http_session().post(
+                respuesta_token = requests.post(
                     API_CREAR_TOKEN,
                     headers={
                         "x-api-key": API_KEY,
@@ -367,7 +357,7 @@ def registrar_token_yape(bot):
 
             try:
 
-                respuesta_creditos = http_session().post(
+                respuesta_creditos = requests.post(
                     API_DESCONTAR,
                     json={
                         "telegramId": str(user_id),
@@ -432,7 +422,7 @@ def registrar_token_yape(bot):
             token_seguro = html.escape(str(token))
 
             texto_final = (
-                "✨ <b>[#YapeXCenter_bot] • TOKEN GENERADO</b>\n"
+                "✨ <b>[#YapeXpress] • TOKEN GENERADO</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"⏳ <b>Duración:</b> {dias} días\n"
                 f"💳 <b>Créditos descontados:</b> {costo}\n"
@@ -455,8 +445,7 @@ def registrar_token_yape(bot):
                 reply_markup=teclado_final()
             )
         finally:
-            with BLOQUEO_GENERANDO_TOKEN:
-                GENERANDO_TOKEN.discard(user_id)
+            GENERANDO_TOKEN.discard(user_id)
 
     # =====================================================
     # GENERAR OTRO
@@ -479,11 +468,12 @@ def registrar_token_yape(bot):
 
         try:
             if call.message.content_type == "photo":
-                edit_photo(
-                    bot,
-                    IMAGEN_MENU,
-                    caption=texto_menu(call, 7),
-                    parse_mode="HTML",
+                bot.edit_message_media(
+                    media=types.InputMediaPhoto(
+                        media=IMAGEN_MENU,
+                        caption=texto_menu(call, 7),
+                        parse_mode="HTML"
+                    ),
                     chat_id=call.message.chat.id,
                     message_id=call.message.message_id,
                     reply_markup=teclado_token(user_id)
@@ -509,6 +499,7 @@ def registrar_token_yape(bot):
     def cancelar(call):
 
         user_id = call.from_user.id
+        GENERANDO_TOKEN.discard(user_id)
         SELECCION_TOKEN.pop(user_id, None)
 
         bot.answer_callback_query(
